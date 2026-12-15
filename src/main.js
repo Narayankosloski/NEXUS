@@ -1,5 +1,13 @@
 import './styles.css';
-import { getOcrResult, listDocuments, saveDocument, saveOcrResult } from './services/local-db.js';
+import {
+  clearLocalWorkspace,
+  deleteDocument,
+  getOcrResult,
+  listDocuments,
+  saveDocument,
+  saveOcrResult,
+  updateDocumentStatus,
+} from './services/local-db.js';
 
 const root = document.querySelector('#app');
 const fileInput = document.createElement('input');
@@ -23,12 +31,19 @@ const state = {
   view: getViewFromLocation(),
   documents: [],
   openTabs: [],
+  activeDocumentId: null,
   search: '',
   toast: null,
   selectedDocumentId: null,
   ocrResults: {},
   processing: null,
+  confirmDeleteId: null,
+  confirmClearWorkspace: false,
+  previewCollapsed: false,
 };
+
+let pendingSaveTimer = null;
+let pendingSaveDocumentId = null;
 
 function getViewFromLocation() {
   const view = window.location.pathname.replace(/^\//, '') || 'workspace';
@@ -38,6 +53,8 @@ function getViewFromLocation() {
 function navigate(view) {
   if (!routes.has(view)) return;
   state.view = view;
+  state.confirmDeleteId = null;
+  state.confirmClearWorkspace = false;
   const target = view === 'workspace' ? '/' : `/${view}`;
   window.history.pushState({ view }, '', target);
   render();
@@ -62,7 +79,7 @@ function formatBytes(bytes) {
 
 function formatDate(date) {
   return new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: 'short', year: 'numeric' })
-    .format(date)
+    .format(new Date(date))
     .replace('.', '');
 }
 
@@ -75,12 +92,15 @@ function icon(name, size = 18) {
     wallet: '<path d="M4 6.5A2.5 2.5 0 0 1 6.5 4H19a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6.5A2.5 2.5 0 0 1 4 17.5v-11Z"/><path d="M4 8h14.5A2.5 2.5 0 0 1 21 10.5V15h-5a2.5 2.5 0 0 1 0-5h5"/><circle cx="16" cy="12.5" r=".8" fill="currentColor" stroke="none"/>',
     settings: '<path d="M12 8.5A3.5 3.5 0 1 0 12 15.5 3.5 3.5 0 0 0 12 8.5Z"/><path d="m19.4 15 .1.1a2 2 0 1 1-2.8 2.8l-.1-.1a2 2 0 0 0-3.4 1.4v.3a2 2 0 1 1-4 0v-.2a2 2 0 0 0-3.4-1.5l-.1.1A2 2 0 1 1 3 15.1l.1-.1A2 2 0 0 0 1.6 11.6h-.2a2 2 0 1 1 0-4h.2A2 2 0 0 0 3 4.2l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a2 2 0 0 0 3.4-1.4V0a2 2 0 1 1 4 0v.2a2 2 0 0 0 3.4 1.5l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a2 2 0 0 0 1.4 3.4h.2a2 2 0 1 1 0 4h-.2a2 2 0 0 0-1.4 3.4Z" transform="translate(1.2 1.8) scale(.9)"/>',
     upload: '<path d="M12 16V4M7.5 8.5 12 4l4.5 4.5M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/>',
+    download: '<path d="M12 4v12M7.5 11.5 12 16l4.5-4.5M5 18h14"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     search: '<circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/>',
     bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',
     chevron: '<path d="m9 18 6-6-6-6"/>',
     down: '<path d="m6 9 6 6 6-6"/>',
     x: '<path d="m6 6 12 12M18 6 6 18"/>',
+    trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/>',
+    eye: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>',
     file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>',
     image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m4 17 4.5-4.5 3 3 2-2L20 18"/>',
     pdf: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M8 16h8M8 12h5"/>',
@@ -116,7 +136,7 @@ function renderSidebar() {
       ${brandMark()}
       <div><strong>NEXUS</strong><span>document workspace</span></div>
     </div>
-    <div class="local-status"><span class="status-dot"></span><span>Modo local</span><span class="status-pill">OFFLINE READY</span></div>
+    <div class="local-status"><span class="status-dot"></span><span>Modo local</span><span class="status-pill">LOCAL FIRST</span></div>
     <div class="nav-label">Área de trabalho</div>
     <nav class="primary-nav" aria-label="Navegação principal">
       ${navItems.map((item) => `<button class="nav-item ${state.view === item.id ? 'is-active' : ''}" data-action="navigate" data-view="${item.id}">
@@ -156,12 +176,17 @@ function renderEmptyState({ iconName = 'file', title, body, actionLabel, action 
 function renderDocumentRow(document) {
   const isPdf = document.mimeType === 'application/pdf';
   const statusLabel = document.status === 'processed' ? 'OCR pronto' : document.status === 'processing' ? 'processando' : 'local';
+  const isConfirming = state.confirmDeleteId === document.id;
   return `<div class="document-row" data-document-id="${document.id}">
     <div class="file-type ${isPdf ? 'is-pdf' : 'is-image'}">${icon(isPdf ? 'pdf' : 'image', 19)}</div>
     <div class="document-main"><strong title="${escapeHtml(document.name)}">${escapeHtml(document.name)}</strong><span>${isPdf ? 'PDF' : 'Imagem'} · ${formatBytes(document.size)}</span></div>
     <div class="document-status"><span class="status-dot ${document.status === 'processed' ? 'is-processed' : ''}"></span> ${statusLabel}</div>
     <div class="document-date">${formatDate(document.createdAt)}</div>
-    <button class="row-action" data-action="open-document" data-document-id="${document.id}" aria-label="Abrir ${escapeHtml(document.name)}">${icon('chevron', 17)}</button>
+    <div class="row-actions">
+      ${isConfirming
+        ? `<button class="row-confirm-delete" data-action="confirm-delete-document" data-document-id="${document.id}">Excluir</button><button class="row-cancel-delete" data-action="cancel-delete-document">Cancelar</button>`
+        : `<button class="row-action" data-action="delete-document" data-document-id="${document.id}" aria-label="Excluir ${escapeHtml(document.name)}" title="Excluir documento">${icon('trash', 15)}</button><button class="row-action" data-action="open-document" data-document-id="${document.id}" aria-label="Abrir ${escapeHtml(document.name)}" title="Abrir documento">${icon('chevron', 17)}</button>`}
+    </div>
   </div>`;
 }
 
@@ -175,9 +200,9 @@ function renderRecentDocuments() {
 function renderWorkspace() {
   return `<section class="workspace-view">${renderViewHeader()}
     <div class="hero-panel"><div class="hero-copy"><div class="hero-kicker"><span class="kicker-mark">${brandMark()}</span> NEXUS ENGINE <span class="kicker-line"></span> LOCAL FIRST</div><h2>Transforme documentos<br /><em>em próximos passos.</em></h2><p>Importe, visualize e organize seus arquivos em um ambiente feito para reduzir trabalho manual — sem tirar o controle das suas mãos.</p><div class="hero-actions"><button class="button button-primary" data-action="import">${icon('upload', 16)} Importar documento</button><button class="button button-ghost" data-action="navigate" data-view="library">Abrir biblioteca ${icon('arrow', 15)}</button></div></div><div class="flow-visual"><div class="flow-orbit orbit-one"></div><div class="flow-orbit orbit-two"></div><div class="flow-core">${brandMark()}<span>NEXUS</span></div><div class="flow-node node-a"><span>${icon('file', 14)}</span> documento</div><div class="flow-node node-b"><span>${icon('spark', 14)}</span> estrutura</div><div class="flow-node node-c"><span>${icon('check', 14)}</span> pronto</div></div></div>
-    <div class="metrics-row"><div class="metric-card"><div class="metric-label">Documentos locais ${icon('info', 13)}</div><strong>${state.documents.length.toString().padStart(2, '0')}</strong><span>${state.documents.length ? 'persistidos localmente' : 'aguardando importação'}</span></div><div class="metric-card"><div class="metric-label">Processamentos</div><strong>${Object.keys(state.ocrResults).length.toString().padStart(2, '0')}</strong><span>resultados OCR salvos</span></div><div class="metric-card"><div class="metric-label">Estado do ambiente</div><strong class="metric-state"><i></i> local</strong><span>pronto para trabalhar offline</span></div><div class="metric-card metric-accent"><div class="metric-label">Fase atual</div><strong>OCR</strong><span>texto editável e revisão humana ${icon('arrow', 13)}</span></div></div>
+    <div class="metrics-row"><div class="metric-card"><div class="metric-label">Documentos locais ${icon('info', 13)}</div><strong>${state.documents.length.toString().padStart(2, '0')}</strong><span>${state.documents.length ? 'persistidos localmente' : 'aguardando importação'}</span></div><div class="metric-card"><div class="metric-label">Processamentos</div><strong>${Object.keys(state.ocrResults).length.toString().padStart(2, '0')}</strong><span>resultados OCR salvos</span></div><div class="metric-card"><div class="metric-label">Estado do ambiente</div><strong class="metric-state"><i></i> local</strong><span>armazenamento no dispositivo</span></div><div class="metric-card metric-accent"><div class="metric-label">Fase atual</div><strong>OCR</strong><span>texto editável e revisão humana ${icon('arrow', 13)}</span></div></div>
     <div class="section-heading"><div><div class="eyebrow">Atividade recente</div><h2>Seus documentos</h2></div><button class="text-button" data-action="navigate" data-view="library">Biblioteca completa ${icon('arrow', 14)}</button></div><div class="recent-panel">${renderRecentDocuments()}</div>
-    <div class="section-heading tool-heading"><div><div class="eyebrow">NEXUS modules</div><h2>Escolha uma ferramenta</h2></div><span class="muted-caption">fundação da Fase 1</span></div><div class="tool-grid">${renderToolCard('scanner', 'Scanner', 'Prepare capturas e imagens para o motor OCR.', 'scan', 'Abrir scanner')} ${renderToolCard('converter', 'Conversor', 'Tenha um caminho claro entre formatos documentais.', 'convert', 'Ver conversor')} ${renderToolCard('expenses', 'Despesas', 'Estruture comprovantes depois da sua revisão.', 'wallet', 'Abrir despesas')}</div>
+    <div class="section-heading tool-heading"><div><div class="eyebrow">NEXUS modules</div><h2>Escolha uma ferramenta</h2></div><span class="muted-caption">módulos locais · Fase 2</span></div><div class="tool-grid">${renderToolCard('scanner', 'Scanner', 'Prepare capturas e imagens para o motor OCR.', 'scan', 'Abrir scanner')} ${renderToolCard('converter', 'Conversor', 'Tenha um caminho claro entre formatos documentais.', 'convert', 'Ver conversor')} ${renderToolCard('expenses', 'Despesas', 'Estruture comprovantes depois da sua revisão.', 'wallet', 'Abrir despesas')}</div>
   </section>`;
 }
 
@@ -185,9 +210,39 @@ function renderToolCard(view, title, description, iconName, actionLabel) {
   return `<button class="tool-card" data-action="navigate" data-view="${view}"><div class="tool-card-icon">${icon(iconName, 20)}</div><div class="tool-card-copy"><strong>${title}</strong><span>${description}</span><small>${actionLabel} ${icon('arrow', 13)}</small></div></button>`;
 }
 
+function renderActivePdfBanner() {
+  if (!state.activeDocumentId) return '';
+  const document = state.documents.find((item) => item.id === state.activeDocumentId && item.mimeType === 'application/pdf');
+  if (!document) return '';
+  return `<div class="pdf-preview-card">
+    <div class="pdf-preview-head">
+      <div class="file-type is-pdf">${icon('pdf', 20)}</div>
+      <div class="pdf-preview-meta">
+        <div class="eyebrow">Documento PDF aberto</div>
+        <strong>${escapeHtml(document.name)}</strong>
+        <span>${formatBytes(document.size)} · armazenado localmente · leitura/OCR de PDF planejada para a próxima iteração</span>
+      </div>
+      <div class="pdf-preview-actions">
+        <button class="button button-secondary" data-action="download-original" data-document-id="${document.id}">${icon('download', 14)} Baixar original</button>
+        <button class="button button-ghost" data-action="close-tab" data-document-id="${document.id}">${icon('x', 14)} Fechar</button>
+      </div>
+    </div>
+  </div>`;
+}
+
 function renderLibrary() {
   const filtered = state.documents.filter((document) => document.name.toLowerCase().includes(state.search.toLowerCase().trim()));
-  return `<section class="library-view">${renderViewHeader()}<div class="library-toolbar"><label class="search-field">${icon('search', 17)}<input data-search placeholder="Pesquisar documentos" value="${escapeHtml(state.search)}" /><kbd>⌘ K</kbd></label><div class="toolbar-actions"><button class="button button-ghost" data-action="create-folder">${icon('plus', 16)} Nova pasta</button><button class="button button-primary" data-action="import">${icon('upload', 16)} Importar</button></div></div><div class="library-summary"><span>${filtered.length} ${filtered.length === 1 ? 'documento' : 'documentos'} no armazenamento local</span><span class="summary-right">${icon('lock', 13)} armazenamento local</span></div>${filtered.length ? `<div class="document-list library-list">${filtered.map(renderDocumentRow).join('')}</div>` : renderEmptyState({ iconName: state.search ? 'search' : 'folder', title: state.search ? 'Nenhum resultado' : 'Biblioteca vazia', body: state.search ? 'Tente outro termo ou limpe sua pesquisa.' : 'Os documentos importados aparecerão aqui e sobreviverão a recarregamentos.', actionLabel: state.search ? 'Limpar pesquisa' : 'Importar documento', action: state.search ? 'clear-search' : 'import', subtle: true })}</section>`;
+  return `<section class="library-view">${renderViewHeader()}${renderActivePdfBanner()}<div class="library-toolbar"><label class="search-field">${icon('search', 17)}<input data-search placeholder="Pesquisar documentos" value="${escapeHtml(state.search)}" /><kbd>⌘ K</kbd></label><div class="toolbar-actions"><button class="button button-ghost" data-action="create-folder">${icon('plus', 16)} Nova pasta</button><button class="button button-primary" data-action="import">${icon('upload', 16)} Importar</button></div></div><div class="library-summary"><span>${filtered.length} ${filtered.length === 1 ? 'documento' : 'documentos'} no armazenamento local</span><span class="summary-right">${icon('lock', 13)} armazenamento local</span></div>${filtered.length ? `<div class="document-list library-list">${filtered.map(renderDocumentRow).join('')}</div>` : renderEmptyState({ iconName: state.search ? 'search' : 'folder', title: state.search ? 'Nenhum resultado' : 'Biblioteca vazia', body: state.search ? 'Tente outro termo ou limpe sua pesquisa.' : 'Os documentos importados aparecerão aqui e sobreviverão a recarregamentos.', actionLabel: state.search ? 'Limpar pesquisa' : 'Importar documento', action: state.search ? 'clear-search' : 'import', subtle: true })}</section>`;
+}
+
+function renderPipelineCard(selected, result, processing) {
+  const step = processing ? 3 : result ? 4 : selected ? 2 : 1;
+  return `<div class="pipeline-card"><div class="pipeline-heading"><div><span class="eyebrow">Pipeline local</span><h3>Importar · preparar · reconhecer · revisar</h3></div><span class="phase-badge">FASE 2 / OCR</span></div><div class="pipeline-steps">
+    <div class="pipeline-step ${step === 1 ? 'is-current' : 'is-complete'}"><span>01</span><strong>Importar</strong><small>Blob local</small></div><div class="pipeline-connector"></div>
+    <div class="pipeline-step ${step === 2 ? 'is-current' : step > 2 ? 'is-complete' : ''}"><span>02</span><strong>Preparar</strong><small>contraste</small></div><div class="pipeline-connector"></div>
+    <div class="pipeline-step ${step === 3 ? 'is-current' : step > 3 ? 'is-complete' : ''}"><span>03</span><strong>Reconhecer</strong><small>por + eng</small></div><div class="pipeline-connector"></div>
+    <div class="pipeline-step ${step === 4 ? 'is-current' : ''}"><span>04</span><strong>Revisar</strong><small>texto editável</small></div>
+  </div></div>`;
 }
 
 function renderToolView(view) {
@@ -196,12 +251,14 @@ function renderToolView(view) {
   const selected = images.find((document) => document.id === state.selectedDocumentId) || images[0];
   const result = selected ? state.ocrResults[selected.id] : null;
   const processing = state.processing?.documentId === selected?.id ? state.processing : null;
-  return `<section class="tool-view">${renderViewHeader()}<div class="scanner-workbench"><div class="scanner-select-panel"><div class="eyebrow">Entrada local</div><h3>Escolha uma imagem para reconhecer</h3><p>O original fica no dispositivo. O OCR trabalha em uma cópia pré-processada.</p><button class="button button-primary scanner-import" data-action="import">${icon('upload', 16)} Importar imagem</button><div class="scanner-doc-list">${images.length ? images.map((document) => `<button class="scanner-doc ${selected?.id === document.id ? 'is-selected' : ''}" data-action="select-scan" data-document-id="${document.id}"><span class="file-type is-image">${icon('image', 17)}</span><span><strong>${escapeHtml(document.name)}</strong><small>${document.status === 'processed' ? 'OCR pronto' : 'aguardando OCR'} · ${formatBytes(document.size)}</small></span>${selected?.id === document.id ? icon('check', 15) : ''}</button>`).join('') : '<div class="scanner-no-docs">Nenhuma imagem importada ainda.</div>'}</div></div><div class="scanner-result-panel">${selected ? `<div class="scanner-result-head"><div><div class="eyebrow">Reconhecimento / ${escapeHtml(selected.name)}</div><h3>${result ? 'Texto reconhecido' : 'Pronto para processar'}</h3></div><button class="button button-primary" data-action="run-ocr" data-document-id="${selected.id}" ${processing ? 'disabled' : ''}>${icon(processing ? 'spark' : 'scan', 15)} ${processing ? 'Processando…' : result ? 'Processar novamente' : 'Executar OCR'}</button></div>${processing ? `<div class="processing-box"><div class="processing-spinner"></div><div><strong>${escapeHtml(processing.label)}</strong><span>${Math.round((processing.progress || 0) * 100)}% · o worker permanece no dispositivo</span></div></div>` : result ? `<div class="ocr-result-meta"><span>${icon('check', 13)} ${result.confidence}% de confiança geral</span><span>${result.words?.length || 0} palavras mapeadas</span><span>salvo no IndexedDB</span></div><textarea class="ocr-editor" data-ocr-editor data-document-id="${selected.id}" aria-label="Texto OCR editável">${escapeHtml(result.text)}</textarea><div class="ocr-actions"><button class="button button-secondary" data-action="export-txt" data-document-id="${selected.id}">${icon('file', 14)} Baixar TXT</button><button class="button button-ghost" data-action="export-pdf" data-document-id="${selected.id}">${icon('pdf', 14)} Baixar PDF</button></div>` : `<div class="scanner-placeholder">${icon('scan', 28)}<h4>Resultado ainda não criado</h4><p>Execute o OCR para gerar texto, confiança, linhas e palavras revisáveis.</p></div>`}` : `<div class="scanner-placeholder">${icon('image', 28)}<h4>Importe uma imagem para começar</h4><p>JPG, JPEG, PNG e WebP são suportados nesta fase.</p></div>`}</div></div><div class="pipeline-card"><div class="pipeline-heading"><div><span class="eyebrow">Pipeline local</span><h3>Importar · preparar · reconhecer · revisar</h3></div><span class="phase-badge">FASE 2 / OCR</span></div><div class="pipeline-steps"><div class="pipeline-step is-current"><span>01</span><strong>Importar</strong><small>Blob local</small></div><div class="pipeline-connector"></div><div class="pipeline-step"><span>02</span><strong>Preparar</strong><small>contraste</small></div><div class="pipeline-connector"></div><div class="pipeline-step"><span>03</span><strong>Reconhecer</strong><small>por + eng</small></div><div class="pipeline-connector"></div><div class="pipeline-step"><span>04</span><strong>Revisar</strong><small>texto editável</small></div></div></div></section>`;
+  const progressPercent = processing ? Math.round((processing.progress || 0) * 100) : 0;
+
+  return `<section class="tool-view">${renderViewHeader()}<div class="scanner-workbench"><div class="scanner-select-panel"><div class="eyebrow">Entrada local</div><h3>Escolha uma imagem para reconhecer</h3><p>O original fica no dispositivo. O OCR trabalha em uma cópia pré-processada.</p><button class="button button-primary scanner-import" data-action="import">${icon('upload', 16)} Importar imagem</button><div class="scanner-doc-list">${images.length ? images.map((document) => `<button class="scanner-doc ${selected?.id === document.id ? 'is-selected' : ''}" data-action="select-scan" data-document-id="${document.id}"><span class="file-type is-image">${icon('image', 17)}</span><span><strong>${escapeHtml(document.name)}</strong><small>${document.status === 'processed' ? 'OCR pronto' : 'aguardando OCR'} · ${formatBytes(document.size)}</small></span>${selected?.id === document.id ? icon('check', 15) : ''}</button>`).join('') : '<div class="scanner-no-docs">Nenhuma imagem importada ainda.</div>'}</div></div><div class="scanner-result-panel">${selected ? `<div class="scanner-result-head"><div><div class="eyebrow">Reconhecimento / ${escapeHtml(selected.name)}</div><h3>${result ? 'Texto reconhecido' : 'Pronto para processar'}</h3></div><div class="scanner-head-actions">${selected.previewUrl ? `<button class="button button-ghost" data-action="toggle-preview">${icon('eye', 14)} ${state.previewCollapsed ? 'Mostrar imagem' : 'Ocultar imagem'}</button>` : ''}<button class="button button-primary" data-action="run-ocr" data-document-id="${selected.id}" ${processing ? 'disabled' : ''}>${icon(processing ? 'spark' : 'scan', 15)} ${processing ? 'Processando…' : result ? 'Processar novamente' : 'Executar OCR'}</button></div></div>${selected.previewUrl && !state.previewCollapsed ? `<div class="scanner-preview-box"><img src="${selected.previewUrl}" alt="Pré-visualização de ${escapeHtml(selected.name)}" /></div>` : ''}${processing ? `<div class="processing-box" data-processing-doc="${selected.id}"><div class="processing-spinner"></div><div class="processing-copy"><strong data-processing-label>${escapeHtml(processing.label)}</strong><span data-processing-progress>${progressPercent}% · o worker permanece no dispositivo</span><div class="processing-bar"><i data-processing-bar style="width: ${progressPercent}%"></i></div></div></div>` : result ? `<div class="ocr-result-meta"><span>${icon('check', 13)} ${result.confidence}% de confiança geral</span><span>${result.words?.length || 0} palavras mapeadas</span><span data-save-status>${result.edited ? 'editado · salvo no IndexedDB' : 'salvo no IndexedDB'}</span></div><textarea class="ocr-editor" data-ocr-editor data-document-id="${selected.id}" aria-label="Texto OCR editável">${escapeHtml(result.text)}</textarea><div class="ocr-actions"><button class="button button-secondary" data-action="export-txt" data-document-id="${selected.id}">${icon('file', 14)} Baixar TXT</button><button class="button button-ghost" data-action="export-pdf" data-document-id="${selected.id}">${icon('pdf', 14)} Baixar PDF</button><button class="button button-ghost" data-action="export-docx" data-document-id="${selected.id}">Baixar DOCX</button></div>` : `<div class="scanner-placeholder">${icon('scan', 28)}<h4>Resultado ainda não criado</h4><p>Execute o OCR para gerar texto, confiança, linhas e palavras revisáveis.</p></div>`}` : `<div class="scanner-placeholder">${icon('image', 28)}<h4>Importe uma imagem para começar</h4><p>JPG, JPEG, PNG e WebP são suportados nesta fase.</p></div>`}</div></div>${renderPipelineCard(selected, result, processing)}</section>`;
 }
 
 function renderConverterView() {
   const processed = state.documents.filter((document) => state.ocrResults[document.id]);
-  return `<section class="tool-view">${renderViewHeader()}<div class="converter-summary"><div><div class="eyebrow">NEXUS Engine / saída</div><h2>Exporte somente o que foi revisado.</h2><p>TXT, PDF, DOCX e XLSX são gerados localmente a partir de resultados OCR persistidos no IndexedDB. Nenhum documento é enviado para a nuvem.</p></div><div class="converter-count"><strong>${processed.length.toString().padStart(2, '0')}</strong><span>resultados disponíveis</span></div></div><div class="format-strip"><span class="format-chip is-primary"><b>DOCX</b><small>editável</small></span><span class="format-chip is-primary"><b>XLSX</b><small>estruturado</small></span><span class="format-chip"><b>PDF</b><small>visual</small></span><span class="format-chip"><b>TXT</b><small>plano</small></span></div><div class="converter-list">${processed.length ? processed.map((document) => { const result = state.ocrResults[document.id]; return `<div class="converter-row"><div class="file-type is-image">${icon(document.mimeType === 'application/pdf' ? 'pdf' : 'image', 18)}</div><div class="document-main"><strong>${escapeHtml(document.name)}</strong><span>${result.confidence}% confiança · ${result.text.length} caracteres · ${result.words?.length || 0} palavras</span></div><div class="converter-actions"><button class="button button-ghost" data-action="export-txt" data-document-id="${document.id}">${icon('file', 14)} TXT</button><button class="button button-ghost" data-action="export-pdf" data-document-id="${document.id}">${icon('pdf', 14)} PDF</button><button class="button button-secondary" data-action="export-docx" data-document-id="${document.id}">DOCX</button><button class="button button-primary" data-action="export-xlsx" data-document-id="${document.id}">XLSX</button></div></div>`; }).join('') : renderEmptyState({ iconName: 'convert', title: 'Nada pronto para converter', body: 'Importe uma imagem no Scanner, execute o OCR e revise o texto antes de exportar.', actionLabel: 'Abrir Scanner', action: 'navigate-scanner', subtle: true })}</div><div class="converter-roadmap"><div class="eyebrow">Próximas saídas</div><span>DOCX editável com títulos e tabelas</span><span>XLSX com resumo, linhas e palavras</span><span>PDF multipágina</span></div></section>`;
+  return `<section class="tool-view">${renderViewHeader()}<div class="converter-summary"><div><div class="eyebrow">NEXUS Engine / saída</div><h2>Exporte somente o que foi revisado.</h2><p>TXT, PDF, DOCX e XLSX são gerados localmente a partir de resultados OCR persistidos no IndexedDB. Nenhum documento é enviado para a nuvem.</p></div><div class="converter-count"><strong>${processed.length.toString().padStart(2, '0')}</strong><span>resultados disponíveis</span></div></div><div class="format-strip"><span class="format-chip is-primary"><b>DOCX</b><small>editável</small></span><span class="format-chip is-primary"><b>XLSX</b><small>estruturado</small></span><span class="format-chip"><b>PDF</b><small>multipágina</small></span><span class="format-chip"><b>TXT</b><small>plano</small></span></div><div class="converter-list">${processed.length ? processed.map((document) => { const result = state.ocrResults[document.id]; return `<div class="converter-row"><div class="file-type is-image">${icon(document.mimeType === 'application/pdf' ? 'pdf' : 'image', 18)}</div><div class="document-main"><strong>${escapeHtml(document.name)}</strong><span>${result.confidence}% confiança · ${result.text.length} caracteres · ${result.words?.length || 0} palavras${result.edited ? ' · revisado' : ''}</span></div><div class="converter-actions"><button class="button button-ghost" data-action="export-txt" data-document-id="${document.id}">${icon('file', 14)} TXT</button><button class="button button-ghost" data-action="export-pdf" data-document-id="${document.id}">${icon('pdf', 14)} PDF</button><button class="button button-secondary" data-action="export-docx" data-document-id="${document.id}">DOCX</button><button class="button button-primary" data-action="export-xlsx" data-document-id="${document.id}">XLSX</button></div></div>`; }).join('') : renderEmptyState({ iconName: 'convert', title: 'Nada pronto para converter', body: 'Importe uma imagem no Scanner, execute o OCR e revise o texto antes de exportar.', actionLabel: 'Abrir Scanner', action: 'navigate-scanner', subtle: true })}</div><div class="converter-roadmap"><div class="eyebrow">Próximas saídas</div><span>DOCX com tabelas de campos extraídos</span><span>XLSX financeiro com validação de totais</span><span>PDF com fonte Unicode incorporada</span></div></section>`;
 }
 
 function renderExpenses() {
@@ -209,7 +266,7 @@ function renderExpenses() {
 }
 
 function renderSettings() {
-  return `<section class="settings-view">${renderViewHeader()}<div class="settings-grid"><div class="settings-card settings-card-wide"><div class="settings-card-heading"><div class="settings-symbol">${icon('cloud', 20)}</div><div><div class="eyebrow">Conta e sincronização</div><h3>Firebase Authentication</h3></div><span class="integration-status">não configurado</span></div><p>O NEXUS está pronto para receber um projeto Firebase real. Nenhuma credencial foi incluída nesta fundação; os arquivos e resultados OCR continuam no armazenamento local.</p><div class="settings-notice">${icon('info', 15)} Para ativar login Google e sincronização, adicione as configurações do seu próprio projeto Firebase e valide as regras por UID.</div><button class="button button-secondary" data-action="firebase-info">Ver o que será necessário ${icon('arrow', 14)}</button></div><div class="settings-card"><div class="eyebrow">Privacidade</div><h3>Local-first</h3><p>O processamento OCR atual ocorre no navegador e não envia documentos automaticamente.</p><div class="setting-toggle-row"><span>${icon('lock', 15)} arquivos originais locais</span><span class="toggle is-on"><i></i></span></div></div><div class="settings-card"><div class="eyebrow">Ambiente</div><h3>Fase atual</h3><p>Persistência local, OCR web e exportação TXT/PDF. Firebase e Android entram nos próximos ciclos.</p><div class="phase-progress"><span style="width: 28%"></span></div><small>2 de 9 fases planejadas</small></div></div></section>`;
+  return `<section class="settings-view">${renderViewHeader()}<div class="settings-grid"><div class="settings-card settings-card-wide"><div class="settings-card-heading"><div class="settings-symbol">${icon('cloud', 20)}</div><div><div class="eyebrow">Conta e sincronização</div><h3>Firebase Authentication</h3></div><span class="integration-status">não configurado</span></div><p>O NEXUS está pronto para receber um projeto Firebase real. Nenhuma credencial foi incluída nesta fundação; os arquivos e resultados OCR continuam no armazenamento local.</p><div class="settings-notice">${icon('info', 15)} Para ativar login Google e sincronização, adicione as configurações do seu próprio projeto Firebase e valide as regras por UID.</div><button class="button button-secondary" data-action="firebase-info">Ver o que será necessário ${icon('arrow', 14)}</button></div><div class="settings-card"><div class="eyebrow">Privacidade e armazenamento</div><h3>Local-first (IndexedDB)</h3><p>O processamento OCR ocorre no navegador sem envio de documentos. Na primeira execução, o Tesseract baixa os modelos de idioma (por + eng).</p><div class="setting-toggle-row"><span>${icon('lock', 15)} ${state.documents.length} ${state.documents.length === 1 ? 'documento salvo' : 'documentos salvos'}</span>${state.documents.length ? (state.confirmClearWorkspace ? `<span class="confirm-inline"><button class="button button-danger" data-action="confirm-clear-workspace">Confirmar limpeza</button><button class="button button-ghost" data-action="cancel-clear-workspace">Cancelar</button></span>` : `<button class="button button-ghost" data-action="clear-workspace">${icon('trash', 14)} Limpar dados locais</button>`) : '<span class="toggle is-on"><i></i></span>'}</div></div><div class="settings-card"><div class="eyebrow">Ambiente</div><h3>Fase atual</h3><p>Persistência local (Dexie), OCR web (Tesseract.js) e exportação local TXT, PDF, DOCX e XLSX. Firebase e Android entram nos próximos ciclos.</p><div class="phase-progress"><span style="width: 28%"></span></div><small>2 de 9 fases planejadas</small></div></div></section>`;
 }
 
 function renderMainContent() {
@@ -222,7 +279,13 @@ function renderMainContent() {
 
 function renderTabs() {
   if (!state.openTabs.length) return '';
-  return `<div class="open-tabs" role="tablist" aria-label="Documentos abertos">${state.openTabs.map((documentId) => { const document = state.documents.find((item) => item.id === documentId); if (!document) return ''; return `<button class="open-tab" role="tab" data-action="open-document" data-document-id="${document.id}">${icon(document.mimeType === 'application/pdf' ? 'pdf' : 'image', 14)}<span>${escapeHtml(document.name)}</span><i data-action="close-tab" data-document-id="${document.id}">${icon('x', 12)}</i></button>`; }).join('')}</div>`;
+  const activeTabId = state.view === 'scanner' ? state.selectedDocumentId : state.activeDocumentId;
+  return `<div class="open-tabs" role="tablist" aria-label="Documentos abertos">${state.openTabs.map((documentId) => {
+    const document = state.documents.find((item) => item.id === documentId);
+    if (!document) return '';
+    const isActive = activeTabId === document.id;
+    return `<button class="open-tab ${isActive ? 'is-active' : ''}" role="tab" aria-selected="${isActive ? 'true' : 'false'}" data-action="open-document" data-document-id="${document.id}">${icon(document.mimeType === 'application/pdf' ? 'pdf' : 'image', 14)}<span>${escapeHtml(document.name)}</span><i data-action="close-tab" data-document-id="${document.id}">${icon('x', 12)}</i></button>`;
+  }).join('')}</div>`;
 }
 
 function render() {
@@ -237,7 +300,10 @@ function bindDynamicInputs() {
       state.search = event.target.value;
       render();
       const nextInput = root.querySelector('[data-search]');
-      if (nextInput) { nextInput.focus(); nextInput.setSelectionRange(state.search.length, state.search.length); }
+      if (nextInput) {
+        nextInput.focus();
+        nextInput.setSelectionRange(state.search.length, state.search.length);
+      }
     });
   }
 }
@@ -246,14 +312,82 @@ function toast(message, type = 'success') {
   state.toast = { message, type };
   render();
   window.clearTimeout(toast.timer);
-  toast.timer = window.setTimeout(() => { state.toast = null; render(); }, 3600);
+  toast.timer = window.setTimeout(() => {
+    state.toast = null;
+    render();
+  }, 3600);
 }
 
-function showDocument(documentId) {
+function revokePreviewUrl(document) {
+  if (document?.previewUrl) {
+    URL.revokeObjectURL(document.previewUrl);
+    document.previewUrl = null;
+  }
+}
+
+function openDocument(documentId) {
   const document = state.documents.find((item) => item.id === documentId);
   if (!document) return;
   if (!state.openTabs.includes(documentId)) state.openTabs.push(documentId);
-  toast(`${document.name} está aberto na aba de trabalho.`);
+  state.activeDocumentId = documentId;
+  if (document.mimeType.startsWith('image/')) {
+    state.selectedDocumentId = documentId;
+    navigate('scanner');
+    return;
+  }
+  navigate('library');
+}
+
+function downloadOriginalFile(documentId) {
+  const document = state.documents.find((item) => item.id === documentId);
+  if (!(document?.file instanceof Blob)) {
+    toast('Arquivo original indisponível nesta sessão.', 'error');
+    return;
+  }
+  const url = URL.createObjectURL(document.file);
+  const link = window.document.createElement('a');
+  link.href = url;
+  link.download = document.originalName || document.name;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function removeDocument(documentId) {
+  const document = state.documents.find((item) => item.id === documentId);
+  if (!document) return;
+  if (state.processing?.documentId === documentId) {
+    toast('Aguarde a conclusão do OCR antes de excluir este documento.', 'error');
+    return;
+  }
+  await flushPendingOcrEdit(documentId);
+  revokePreviewUrl(document);
+  await deleteDocument(documentId);
+  state.documents = state.documents.filter((item) => item.id !== documentId);
+  state.openTabs = state.openTabs.filter((id) => id !== documentId);
+  delete state.ocrResults[documentId];
+  if (state.selectedDocumentId === documentId) state.selectedDocumentId = null;
+  if (state.activeDocumentId === documentId) state.activeDocumentId = null;
+  state.confirmDeleteId = null;
+  toast(`${document.name} removido do armazenamento local.`);
+}
+
+async function handleClearWorkspace() {
+  if (state.processing) {
+    toast('Aguarde o OCR atual finalizar antes de limpar os dados.', 'error');
+    return;
+  }
+  window.clearTimeout(pendingSaveTimer);
+  pendingSaveTimer = null;
+  pendingSaveDocumentId = null;
+  for (const document of state.documents) revokePreviewUrl(document);
+  await clearLocalWorkspace();
+  state.documents = [];
+  state.openTabs = [];
+  state.ocrResults = {};
+  state.selectedDocumentId = null;
+  state.activeDocumentId = null;
+  state.confirmClearWorkspace = false;
+  toast('Armazenamento local limpo.');
 }
 
 async function handleFiles(fileList) {
@@ -268,13 +402,27 @@ async function handleFiles(fileList) {
     const typeMatches = !file.type || (allowedMimes && allowedMimes.includes(file.type));
     if (!allowedMimes || !typeMatches) { rejected.push(`${file.name}: formato não suportado`); continue; }
     if (file.size > 25 * 1024 * 1024) { rejected.push(`${file.name}: acima de 25 MB`); continue; }
-    const document = { id: window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`, name: file.name, originalName: file.name, mimeType: file.type || allowedMimes[0], size: file.size, createdAt: new Date(), status: 'local', file, previewUrl: file.type?.startsWith('image/') ? URL.createObjectURL(file) : null };
+    const mimeType = file.type || allowedMimes[0];
+    const document = {
+      id: window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`,
+      name: file.name,
+      originalName: file.name,
+      mimeType,
+      size: file.size,
+      createdAt: new Date(),
+      status: 'local',
+      file,
+      previewUrl: mimeType.startsWith('image/') ? URL.createObjectURL(file) : null,
+    };
     await saveDocument(document);
     state.documents.unshift(document);
     accepted.push(document);
   }
   if (accepted.length) {
-    if ((state.view === 'scanner' || state.view === 'converter') && !state.selectedDocumentId) state.selectedDocumentId = accepted[0].id;
+    const firstImage = accepted.find((doc) => doc.mimeType.startsWith('image/'));
+    if ((state.view === 'scanner' || state.view === 'converter') && firstImage && !state.selectedDocumentId) {
+      state.selectedDocumentId = firstImage.id;
+    }
     if (state.view !== 'scanner' && state.view !== 'converter') {
       state.view = 'library';
       window.history.pushState({ view: 'library' }, '', '/library');
@@ -289,10 +437,21 @@ async function hydrateLocalState() {
   try {
     state.documents = await listDocuments();
     for (const document of state.documents) {
-      if (document.file instanceof Blob && document.mimeType.startsWith('image/')) document.previewUrl = URL.createObjectURL(document.file);
-      if (document.status === 'processed') {
+      if (document.file instanceof Blob && document.mimeType.startsWith('image/')) {
+        document.previewUrl = URL.createObjectURL(document.file);
+      }
+      if (document.status === 'processed' || document.status === 'processing') {
         const result = await getOcrResult(document.id);
-        if (result) state.ocrResults[document.id] = result;
+        if (result) {
+          state.ocrResults[document.id] = result;
+          if (document.status === 'processing') {
+            document.status = 'processed';
+            await updateDocumentStatus(document.id, 'processed');
+          }
+        } else if (document.status === 'processing') {
+          document.status = 'local';
+          await updateDocumentStatus(document.id, 'local');
+        }
       }
     }
     render();
@@ -301,39 +460,82 @@ async function hydrateLocalState() {
   }
 }
 
+function updateProcessingProgressInPlace(documentId, progress) {
+  const box = root.querySelector(`[data-processing-doc="${documentId}"]`);
+  if (!box) return false;
+  const labelEl = box.querySelector('[data-processing-label]');
+  const progressEl = box.querySelector('[data-processing-progress]');
+  const barEl = box.querySelector('[data-processing-bar]');
+  const pct = Math.round((progress.progress || 0) * 100);
+  if (labelEl) labelEl.textContent = progress.label || 'Processando';
+  if (progressEl) progressEl.textContent = `${pct}% · o worker permanece no dispositivo`;
+  if (barEl) barEl.style.width = `${pct}%`;
+  return true;
+}
+
 async function processOcr(documentId) {
   const document = state.documents.find((item) => item.id === documentId);
   if (!document || state.processing) return;
+  await flushPendingOcrEdit(documentId);
   state.processing = { documentId, progress: 0, label: 'Iniciando processamento local' };
   document.status = 'processing';
-  await saveDocument(document);
+  await updateDocumentStatus(document.id, 'processing');
   render();
   try {
     const { recognizeImage } = await import('./engine/ocr-provider.js');
     const result = await recognizeImage(document, (progress) => {
       state.processing = { documentId, progress: progress.progress || 0, label: progress.label || 'Processando' };
-      render();
+      if (!updateProcessingProgressInPlace(documentId, state.processing)) {
+        render();
+      }
     });
     state.ocrResults[documentId] = result;
     document.status = 'processed';
     state.processing = null;
-    await saveDocument(document);
+    await updateDocumentStatus(document.id, 'processed');
     toast(`OCR concluído com ${result.confidence}% de confiança geral.`);
   } catch (error) {
-    document.status = 'local';
+    const previousResult = state.ocrResults[documentId];
+    document.status = previousResult ? 'processed' : 'local';
     state.processing = null;
-    await saveDocument(document);
+    await updateDocumentStatus(document.id, document.status);
     toast(`OCR não concluído: ${error.message}`, 'error');
   }
   render();
 }
 
+async function persistOcrEdit(documentId, showToast = false) {
+  const current = state.ocrResults[documentId];
+  if (!current) return;
+  const saved = await saveOcrResult({
+    ...current,
+    text: current.text,
+    edited: true,
+    createdAt: current.createdAt,
+  });
+  state.ocrResults[documentId] = saved;
+  const statusEl = root.querySelector('[data-save-status]');
+  if (statusEl) statusEl.textContent = 'editado · salvo no IndexedDB';
+  if (showToast) toast('Texto revisado salvo no IndexedDB local.');
+}
+
+async function flushPendingOcrEdit(documentId = pendingSaveDocumentId) {
+  if (!pendingSaveTimer || !documentId) return;
+  if (pendingSaveDocumentId !== documentId) return;
+  window.clearTimeout(pendingSaveTimer);
+  pendingSaveTimer = null;
+  pendingSaveDocumentId = null;
+  await persistOcrEdit(documentId, false);
+}
+
 async function exportDocumentAction(action, document, result) {
+  await flushPendingOcrEdit(document.id);
+  const latestResult = state.ocrResults[document.id] || result;
   const { exportDocx, exportPdf, exportText, exportXlsx } = await import('./services/converter.js');
-  if (action === 'export-txt') exportText(document, result.text);
-  if (action === 'export-pdf') exportPdf(document, result.text);
-  if (action === 'export-docx') await exportDocx(document, result);
-  if (action === 'export-xlsx') exportXlsx(document, result);
+  if (action === 'export-txt') exportText(document, latestResult.text);
+  if (action === 'export-pdf') await exportPdf(document, latestResult.text);
+  if (action === 'export-docx') await exportDocx(document, latestResult);
+  if (action === 'export-xlsx') await exportXlsx(document, latestResult);
 }
 
 root.addEventListener('click', (event) => {
@@ -343,8 +545,21 @@ root.addEventListener('click', (event) => {
   if (action === 'navigate') navigate(target.dataset.view);
   if (action === 'navigate-scanner') navigate('scanner');
   if (action === 'import') fileInput.click();
-  if (action === 'open-document') showDocument(target.dataset.documentId);
-  if (action === 'select-scan') { state.selectedDocumentId = target.dataset.documentId; render(); }
+  if (action === 'open-document') openDocument(target.dataset.documentId);
+  if (action === 'download-original') downloadOriginalFile(target.dataset.documentId);
+  if (action === 'delete-document') { state.confirmDeleteId = target.dataset.documentId; render(); }
+  if (action === 'cancel-delete-document') { state.confirmDeleteId = null; render(); }
+  if (action === 'confirm-delete-document') { removeDocument(target.dataset.documentId); }
+  if (action === 'clear-workspace') { state.confirmClearWorkspace = true; render(); }
+  if (action === 'cancel-clear-workspace') { state.confirmClearWorkspace = false; render(); }
+  if (action === 'confirm-clear-workspace') { handleClearWorkspace(); }
+  if (action === 'toggle-preview') { state.previewCollapsed = !state.previewCollapsed; render(); }
+  if (action === 'select-scan') {
+    flushPendingOcrEdit().finally(() => {
+      state.selectedDocumentId = target.dataset.documentId;
+      render();
+    });
+  }
   if (action === 'run-ocr') processOcr(target.dataset.documentId);
   if (action === 'export-txt' || action === 'export-pdf' || action === 'export-docx' || action === 'export-xlsx') {
     const document = state.documents.find((item) => item.id === target.dataset.documentId);
@@ -356,13 +571,14 @@ root.addEventListener('click', (event) => {
   }
   if (action === 'close-tab') {
     event.stopPropagation();
-    state.openTabs = state.openTabs.filter((id) => id !== target.dataset.documentId);
+    const docId = target.dataset.documentId;
+    state.openTabs = state.openTabs.filter((id) => id !== docId);
+    if (state.activeDocumentId === docId) state.activeDocumentId = state.openTabs[state.openTabs.length - 1] || null;
     render();
   }
   if (action === 'firebase-info') toast('Firebase será conectado após você fornecer a configuração do seu projeto.');
   if (action === 'create-folder') toast('Pastas entram na próxima iteração da biblioteca.');
   if (action === 'clear-search') { state.search = ''; render(); }
-  if (action === 'info-toast') toast(`${target.dataset.message} — disponível no próximo ciclo.`);
 });
 
 fileInput.addEventListener('change', (event) => {
@@ -370,13 +586,49 @@ fileInput.addEventListener('change', (event) => {
   fileInput.value = '';
 });
 
+root.addEventListener('input', (event) => {
+  const editor = event.target.closest('[data-ocr-editor]');
+  if (!editor) return;
+  const docId = editor.dataset.documentId;
+  const previous = state.ocrResults[docId];
+  if (!previous) return;
+  state.ocrResults[docId] = { ...previous, text: editor.value, edited: true };
+  const statusEl = root.querySelector('[data-save-status]');
+  if (statusEl) statusEl.textContent = 'salvando edição…';
+  window.clearTimeout(pendingSaveTimer);
+  pendingSaveDocumentId = docId;
+  pendingSaveTimer = window.setTimeout(() => {
+    pendingSaveTimer = null;
+    pendingSaveDocumentId = null;
+    persistOcrEdit(docId, false);
+  }, 400);
+});
+
 root.addEventListener('change', async (event) => {
   const editor = event.target.closest('[data-ocr-editor]');
   if (!editor) return;
-  const previous = state.ocrResults[editor.dataset.documentId];
+  const docId = editor.dataset.documentId;
+  const previous = state.ocrResults[docId];
   if (!previous) return;
-  state.ocrResults[editor.dataset.documentId] = await saveOcrResult({ ...previous, text: editor.value });
-  toast('Texto revisado salvo no IndexedDB local.');
+  window.clearTimeout(pendingSaveTimer);
+  pendingSaveTimer = null;
+  pendingSaveDocumentId = null;
+  state.ocrResults[docId] = { ...previous, text: editor.value, edited: true };
+  await persistOcrEdit(docId, true);
+});
+
+window.addEventListener('keydown', (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    if (state.view !== 'library') {
+      navigate('library');
+    }
+    const searchInput = root.querySelector('[data-search]');
+    if (searchInput) {
+      searchInput.focus();
+      searchInput.select();
+    }
+  }
 });
 
 root.addEventListener('dragover', (event) => { event.preventDefault(); root.classList.add('is-dragging'); });

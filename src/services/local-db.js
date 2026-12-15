@@ -9,9 +9,21 @@ localDb.version(1).stores({
 });
 
 export async function saveDocument(document) {
-  const record = { ...document, file: document.file instanceof Blob ? document.file : undefined };
+  const { previewUrl: _ignoredPreviewUrl, ...persisted } = document;
+  const record = { ...persisted, file: document.file instanceof Blob ? document.file : undefined };
   await localDb.documents.put(record);
   return record;
+}
+
+export async function updateDocumentStatus(documentId, status) {
+  await localDb.documents.update(documentId, { status });
+}
+
+export async function deleteDocument(documentId) {
+  await localDb.transaction('rw', localDb.documents, localDb.ocrResults, async () => {
+    await localDb.documents.delete(documentId);
+    await localDb.ocrResults.delete(`${documentId}:ocr`);
+  });
 }
 
 export async function listDocuments() {
@@ -22,20 +34,53 @@ export async function getDocument(documentId) {
   return localDb.documents.get(documentId);
 }
 
-export async function saveOcrResult({ documentId, text, confidence, words = [], lines = [], blocks = [], source = 'tesseract.js' }) {
+function syncEditedLines(text, previousLines = [], fallbackConfidence = 0) {
+  const confidenceByText = new Map();
+  for (const line of previousLines) {
+    const key = String(line?.text || '').trim();
+    if (key && !confidenceByText.has(key)) confidenceByText.set(key, line.confidence ?? fallbackConfidence);
+  }
+  return String(text || '')
+    .split(/\r?\n/)
+    .filter((line) => line.length > 0)
+    .map((lineText) => ({
+      text: lineText,
+      confidence: confidenceByText.get(lineText.trim()) ?? fallbackConfidence,
+    }));
+}
+
+export async function saveOcrResult({
+  documentId,
+  text,
+  confidence,
+  words = [],
+  lines = [],
+  blocks = [],
+  source = 'tesseract.js',
+  edited = false,
+  createdAt = null,
+}) {
+  const now = new Date();
+  const normalizedLines = edited ? syncEditedLines(text, lines, confidence) : lines;
   const result = {
     id: `${documentId}:ocr`,
     documentId,
     text,
     confidence,
     words,
-    lines,
+    lines: normalizedLines,
     blocks,
     source,
-    createdAt: new Date(),
+    edited,
+    createdAt: createdAt || now,
+    editedAt: edited ? now : null,
   };
   await localDb.ocrResults.put(result);
-  await localDb.documents.update(documentId, { status: 'processed', extractedText: text, processingMetadata: { confidence, source, processedAt: result.createdAt } });
+  await localDb.documents.update(documentId, {
+    status: 'processed',
+    extractedText: text,
+    processingMetadata: { confidence, source, edited, processedAt: result.createdAt, editedAt: result.editedAt },
+  });
   return result;
 }
 
