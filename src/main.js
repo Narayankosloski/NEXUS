@@ -6,8 +6,18 @@ import {
   listDocuments,
   saveDocument,
   saveOcrResult,
+  saveSyncedDocumentMetadata,
+  saveSyncedOcrResult,
   updateDocumentStatus,
 } from './services/local-db.js';
+import { isFirebaseConfigured } from './services/firebase-config.js';
+
+let firebaseServicePromise;
+
+function getFirebaseService() {
+  firebaseServicePromise ||= import('./services/firebase.js');
+  return firebaseServicePromise;
+}
 
 const root = document.querySelector('#app');
 const fileInput = document.createElement('input');
@@ -51,8 +61,15 @@ const state = {
   ocrResults: {},
   processing: null,
   confirmDeleteId: null,
+  confirmDeleteAccount: false,
   confirmClearWorkspace: false,
   previewCollapsed: false,
+  firebase: {
+    status: isFirebaseConfigured ? 'loading' : 'unconfigured',
+    user: null,
+    lastSyncAt: null,
+    error: null,
+  },
 };
 
 let pendingSaveTimer = null;
@@ -140,6 +157,30 @@ function brandMark() {
   return '<span class="brand-mark" aria-hidden="true"><span></span><span></span></span>';
 }
 
+function firebaseStatus() {
+  const { status, user, lastSyncAt } = state.firebase;
+  if (status === 'unconfigured') return { label: 'Não configurado', detail: 'Configure o Firebase', connected: false };
+  if (status === 'loading') return { label: 'Conectando', detail: 'Verificando sessão', connected: false };
+  if (status === 'error') return { label: 'Erro de conexão', detail: 'Verifique as credenciais', connected: false };
+  if (status === 'signed-in') {
+    return {
+      label: user?.displayName || user?.email || 'Conta conectada',
+      detail: lastSyncAt ? `Sincronizado em ${formatDate(lastSyncAt)}` : 'Pronto para sincronizar',
+      connected: true,
+    };
+  }
+  return { label: 'Offline', detail: 'Entrar para sincronizar', connected: false };
+}
+
+function firebaseStatusBadge() {
+  const status = firebaseStatus();
+  if (status.connected) return `<span class="integration-status is-connected">conectado</span>`;
+  if (state.firebase.status === 'loading') return `<span class="integration-status">carregando</span>`;
+  if (state.firebase.status === 'error') return `<span class="integration-status is-error">erro</span>`;
+  if (state.firebase.status === 'unconfigured') return `<span class="integration-status">não configurado</span>`;
+  return `<span class="integration-status">aguardando login</span>`;
+}
+
 function viewMeta(view) {
   const metadata = {
     workspace: { eyebrow: 'Visão geral', title: 'Workspace', description: 'Um ponto de partida calmo para organizar o que precisa ser lido, convertido ou estruturado.' },
@@ -158,7 +199,7 @@ function renderSidebar() {
       ${brandMark()}
       <div><strong>NEXUS</strong><span>document workspace</span></div>
     </div>
-    <div class="local-status"><span class="status-dot"></span><span>Modo local</span><span class="status-pill">LOCAL FIRST</span></div>
+    <div class="local-status"><span class="status-dot"></span><span>${firebaseStatus().connected ? 'Nuvem conectada' : 'Modo local'}</span><span class="status-pill">${firebaseStatus().connected ? 'SYNC READY' : 'LOCAL FIRST'}</span></div>
     <div class="nav-label">Área de trabalho</div>
     <nav class="primary-nav" aria-label="Navegação principal">
       ${navItems.map((item) => `<button class="nav-item ${state.view === item.id ? 'is-active' : ''}" data-action="navigate" data-view="${item.id}">
@@ -168,8 +209,8 @@ function renderSidebar() {
     <div class="nav-label nav-label-lower">Sistema</div>
     <button class="nav-item ${state.view === 'settings' ? 'is-active' : ''}" data-action="navigate" data-view="settings"><span class="nav-icon">${icon('settings', 17)}</span><span class="nav-copy"><b>Configurações</b><small>Preferências e conexões</small></span></button>
     <div class="sidebar-bottom">
-      <div class="sync-card"><div class="sync-icon">${icon('cloud', 16)}</div><div><strong>Sincronização</strong><span>Não configurada</span></div><button class="mini-button" data-action="firebase-info" aria-label="Ver status da sincronização">${icon('arrow', 14)}</button></div>
-      <div class="user-row"><div class="avatar">N</div><div class="user-copy"><b>Ambiente local</b><span>Firebase não conectado</span></div><button class="dots-button" data-action="firebase-info" aria-label="Ver configuração">•••</button></div>
+      <div class="sync-card"><div class="sync-icon">${icon('cloud', 16)}</div><div><strong>Sincronização</strong><span>${firebaseStatus().detail}</span></div><button class="mini-button" data-action="firebase-info" aria-label="Ver status da sincronização">${icon('arrow', 14)}</button></div>
+      <div class="user-row"><div class="avatar">${state.firebase.user?.photoURL ? `<img src="${escapeHtml(state.firebase.user.photoURL)}" alt="" />` : (state.firebase.user?.displayName?.[0] || 'N')}</div><div class="user-copy"><b>${escapeHtml(firebaseStatus().label)}</b><span>${state.firebase.user ? 'Firebase conectado' : 'Firebase não conectado'}</span></div><button class="dots-button" data-action="firebase-info" aria-label="Ver configuração">•••</button></div>
     </div>
   </aside>`;
 }
@@ -179,9 +220,9 @@ function renderTopbar() {
   return `<header class="topbar">
     <div class="breadcrumbs"><span>NEXUS</span><span class="crumb-separator">/</span><strong>${meta.title}</strong></div>
     <div class="topbar-actions">
-      <span class="secure-note">${icon('lock', 13)} seus arquivos permanecem locais</span>
+      <span class="secure-note">${icon('lock', 13)} ${state.firebase.user ? 'sincronização por UID' : 'seus arquivos permanecem locais'}</span>
       <button class="icon-button" data-action="firebase-info" aria-label="Status das conexões">${icon('bell', 18)}<i></i></button>
-      <button class="profile-button" data-action="firebase-info"><span class="avatar small">N</span><span>Local</span>${icon('down', 14)}</button>
+      <button class="profile-button" data-action="firebase-info"><span class="avatar small">${state.firebase.user?.displayName?.[0] || 'N'}</span><span>${state.firebase.user ? 'Conta' : 'Local'}</span>${icon('down', 14)}</button>
     </div>
   </header>`;
 }
@@ -207,7 +248,7 @@ function renderDocumentRow(document) {
     <div class="row-actions">
       ${isConfirming
         ? `<button class="row-confirm-delete" data-action="confirm-delete-document" data-document-id="${document.id}">Excluir</button><button class="row-cancel-delete" data-action="cancel-delete-document">Cancelar</button>`
-        : `<button class="row-action" data-action="delete-document" data-document-id="${document.id}" aria-label="Excluir ${escapeHtml(document.name)}" title="Excluir documento">${icon('trash', 15)}</button><button class="row-action" data-action="open-document" data-document-id="${document.id}" aria-label="Abrir ${escapeHtml(document.name)}" title="Abrir documento">${icon('chevron', 17)}</button>`}
+        : `${state.firebase.user && document.file instanceof Blob ? `<button class="row-action" data-action="backup-original" data-document-id="${document.id}" aria-label="Fazer backup de ${escapeHtml(document.name)} no Storage" title="Backup explícito no Cloud Storage">${icon('cloud', 15)}</button>` : ''}<button class="row-action" data-action="delete-document" data-document-id="${document.id}" aria-label="Excluir ${escapeHtml(document.name)}" title="Excluir documento">${icon('trash', 15)}</button><button class="row-action" data-action="open-document" data-document-id="${document.id}" aria-label="Abrir ${escapeHtml(document.name)}" title="Abrir documento">${icon('chevron', 17)}</button>`}
     </div>
   </div>`;
 }
@@ -288,7 +329,22 @@ function renderExpenses() {
 }
 
 function renderSettings() {
-  return `<section class="settings-view">${renderViewHeader()}<div class="settings-grid"><div class="settings-card settings-card-wide"><div class="settings-card-heading"><div class="settings-symbol">${icon('cloud', 20)}</div><div><div class="eyebrow">Conta e sincronização</div><h3>Firebase Authentication</h3></div><span class="integration-status">não configurado</span></div><p>O NEXUS está pronto para receber um projeto Firebase real. Nenhuma credencial foi incluída nesta fundação; os arquivos e resultados OCR continuam no armazenamento local.</p><div class="settings-notice">${icon('info', 15)} Para ativar login Google e sincronização, adicione as configurações do seu próprio projeto Firebase e valide as regras por UID.</div><button class="button button-secondary" data-action="firebase-info">Ver o que será necessário ${icon('arrow', 14)}</button></div><div class="settings-card"><div class="eyebrow">Privacidade e armazenamento</div><h3>Local-first (IndexedDB)</h3><p>O processamento OCR ocorre no navegador sem envio de documentos. Na primeira execução, o Tesseract baixa os modelos de idioma (por + eng).</p><div class="setting-toggle-row"><span>${icon('lock', 15)} ${state.documents.length} ${state.documents.length === 1 ? 'documento salvo' : 'documentos salvos'}</span>${state.documents.length ? (state.confirmClearWorkspace ? `<span class="confirm-inline"><button class="button button-danger" data-action="confirm-clear-workspace">Confirmar limpeza</button><button class="button button-ghost" data-action="cancel-clear-workspace">Cancelar</button></span>` : `<button class="button button-ghost" data-action="clear-workspace">${icon('trash', 14)} Limpar dados locais</button>`) : '<span class="toggle is-on"><i></i></span>'}</div></div><div class="settings-card"><div class="eyebrow">Ambiente</div><h3>Fase atual</h3><p>Persistência local (Dexie), OCR web (Tesseract.js) e exportação local TXT, PDF, DOCX e XLSX. Firebase e Android entram nos próximos ciclos.</p><div class="phase-progress"><span style="width: 28%"></span></div><small>2 de 9 fases planejadas</small></div></div></section>`;
+  const firebase = state.firebase;
+  const accountActions = firebase.user
+    ? state.confirmDeleteAccount
+      ? `<div class="danger-confirm"><span>Excluir a conta e todos os dados da nuvem?</span><button class="button button-danger" data-action="firebase-delete-confirm">Excluir conta</button><button class="button button-ghost" data-action="firebase-delete-cancel">Cancelar</button></div>`
+      : `<button class="button button-primary" data-action="firebase-sync">${icon('cloud', 15)} Sincronizar agora</button><button class="button button-ghost" data-action="firebase-logout">Sair da conta</button><button class="button button-danger" data-action="firebase-delete">Excluir conta</button>`
+    : `<button class="button button-primary" data-action="firebase-login">${icon('cloud', 15)} Entrar com Google</button>`;
+  const accountMessage = firebase.status === 'unconfigured'
+    ? 'O projeto ainda não possui credenciais Firebase neste ambiente. Crie .env.local usando .env.example e informe o projeto real.'
+    : firebase.user
+      ? `Sessão persistente de ${escapeHtml(firebase.user.email || firebase.user.displayName || 'Google')}. Firestore e Storage são isolados pelo UID.`
+      : 'Entre com Google para habilitar a sincronização manual de metadados e resultados OCR revisados.';
+  const errorNotice = firebase.error
+    ? `<div class="settings-notice is-error">${icon('info', 15)} ${escapeHtml(firebase.error)}</div>`
+    : '';
+
+  return `<section class="settings-view">${renderViewHeader()}<div class="settings-grid"><div class="settings-card settings-card-wide"><div class="settings-card-heading"><div class="settings-symbol">${icon('cloud', 20)}</div><div><div class="eyebrow">Conta e sincronização</div><h3>Firebase Authentication</h3></div>${firebaseStatusBadge()}</div><p>${accountMessage}</p>${errorNotice}<div class="settings-notice">${icon('info', 15)} Documentos e OCR continuam no IndexedDB. A sincronização envia metadados e texto revisado; o backup do original no Storage exige uma ação explícita.</div><div class="settings-actions">${accountActions}</div></div><div class="settings-card"><div class="eyebrow">Privacidade e armazenamento</div><h3>Local-first (IndexedDB)</h3><p>O processamento OCR ocorre no navegador sem envio automático de documentos. Na primeira execução, o Tesseract baixa os modelos de idioma (por + eng).</p><div class="setting-toggle-row"><span>${icon('lock', 15)} ${state.documents.length} ${state.documents.length === 1 ? 'documento salvo' : 'documentos salvos'}</span>${state.documents.length ? (state.confirmClearWorkspace ? `<span class="confirm-inline"><button class="button button-danger" data-action="confirm-clear-workspace">Confirmar limpeza</button><button class="button button-ghost" data-action="cancel-clear-workspace">Cancelar</button></span>` : `<button class="button button-ghost" data-action="clear-workspace">${icon('trash', 14)} Limpar dados locais</button>`) : '<span class="toggle is-on"><i></i></span>'}</div></div><div class="settings-card"><div class="eyebrow">Ambiente</div><h3>Fase atual</h3><p>Persistência local (Dexie), OCR web (Tesseract.js), exportação local e integração Firebase preparada para configuração real.</p><div class="phase-progress"><span style="width: 34%"></span></div><small>2 de 9 fases planejadas</small></div></div></section>`;
 }
 
 function renderMainContent() {
@@ -455,6 +511,146 @@ async function handleFiles(fileList) {
   render();
 }
 
+async function syncCurrentWorkspace() {
+  const uid = state.firebase.user?.uid;
+  if (!uid) {
+    toast('Entre com uma conta antes de sincronizar.', 'error');
+    return;
+  }
+  try {
+    await flushPendingOcrEdit();
+    const { syncWorkspaceToCloud } = await getFirebaseService();
+    const summary = await syncWorkspaceToCloud(uid, state.documents, state.ocrResults);
+    state.firebase.lastSyncAt = new Date();
+    state.firebase.error = null;
+    toast(`${summary.synced} documentos e ${summary.ocrResults} resultados OCR sincronizados.`);
+  } catch (error) {
+    state.firebase.error = error.message;
+    toast(`Sincronização não concluída: ${error.message}`, 'error');
+  }
+  render();
+}
+
+async function handleFirebaseLogin() {
+  try {
+    state.firebase.error = null;
+    state.firebase.status = 'loading';
+    render();
+    const { signInWithGoogle } = await getFirebaseService();
+    const user = await signInWithGoogle();
+    state.firebase.user = user;
+    state.firebase.status = 'signed-in';
+    render();
+    toast(`Conta ${user.displayName || user.email} conectada.`);
+  } catch (error) {
+    state.firebase.status = 'error';
+    state.firebase.error = error.message;
+    toast(`Login não concluído: ${error.message}`, 'error');
+    render();
+  }
+}
+
+async function handleFirebaseLogout() {
+  try {
+    const { signOutFromFirebase } = await getFirebaseService();
+    await signOutFromFirebase();
+    state.firebase.user = null;
+    state.firebase.status = 'signed-out';
+    state.firebase.lastSyncAt = null;
+    render();
+    toast('Sessão Firebase encerrada. Os dados locais foram preservados.');
+  } catch (error) {
+    state.firebase.error = error.message;
+    toast(`Não foi possível sair: ${error.message}`, 'error');
+    render();
+  }
+}
+
+async function handleDeleteAccount() {
+  const uid = state.firebase.user?.uid;
+  if (!uid) return;
+  try {
+    const { deleteFirebaseAccount } = await getFirebaseService();
+    await deleteFirebaseAccount(uid);
+    state.firebase.user = null;
+    state.firebase.status = 'signed-out';
+    state.firebase.lastSyncAt = null;
+    state.firebase.confirmDeleteAccount = false;
+    state.confirmDeleteAccount = false;
+    render();
+    toast('Conta e dados da nuvem excluídos. Os dados locais foram preservados.');
+  } catch (error) {
+    state.firebase.error = error.message;
+    toast(`Exclusão não concluída: ${error.message}`, 'error');
+    render();
+  }
+}
+
+async function handleBackupOriginal(documentId) {
+  const document = state.documents.find((item) => item.id === documentId);
+  const uid = state.firebase.user?.uid;
+  if (!document || !uid) {
+    toast('Entre com uma conta para criar o backup.', 'error');
+    return;
+  }
+  try {
+    const { backupOriginalToStorage } = await getFirebaseService();
+    await backupOriginalToStorage(uid, document);
+    toast('Original enviado ao Cloud Storage da sua conta.');
+  } catch (error) {
+    toast(`Backup não concluído: ${error.message}`, 'error');
+  }
+}
+
+async function mergeCloudWorkspace(user) {
+  const { pullWorkspaceFromCloud } = await getFirebaseService();
+  const cloud = await pullWorkspaceFromCloud(user.uid);
+  for (const document of cloud.documents) {
+    await saveSyncedDocumentMetadata(document);
+  }
+  for (const result of Object.values(cloud.ocrResults)) {
+    await saveSyncedOcrResult(result);
+  }
+  state.documents = await listDocuments();
+  for (const document of state.documents) {
+    if (document.file instanceof Blob && document.mimeType.startsWith('image/')) {
+      document.previewUrl = URL.createObjectURL(document.file);
+    }
+    const result = await getOcrResult(document.id);
+    if (result) state.ocrResults[document.id] = result;
+  }
+  render();
+}
+
+async function initializeFirebase() {
+  if (!isFirebaseConfigured) {
+    state.firebase.status = 'unconfigured';
+    render();
+    return;
+  }
+  try {
+    const { observeFirebaseAuth } = await getFirebaseService();
+    await observeFirebaseAuth(async (user) => {
+      state.firebase.user = user;
+      state.firebase.status = user ? 'signed-in' : 'signed-out';
+      state.firebase.error = null;
+      render();
+      if (user) {
+        try {
+          await mergeCloudWorkspace(user);
+        } catch (error) {
+          state.firebase.error = `Sessão válida, mas a recuperação da nuvem falhou: ${error.message}`;
+          render();
+        }
+      }
+    });
+  } catch (error) {
+    state.firebase.status = 'error';
+    state.firebase.error = error.message;
+    render();
+  }
+}
+
 async function hydrateLocalState() {
   try {
     state.documents = await listDocuments();
@@ -598,7 +794,22 @@ root.addEventListener('click', (event) => {
     if (state.activeDocumentId === docId) state.activeDocumentId = state.openTabs[state.openTabs.length - 1] || null;
     render();
   }
-  if (action === 'firebase-info') toast('Firebase será conectado após você fornecer a configuração do seu projeto.');
+  if (action === 'firebase-info') {
+    if (state.firebase.status === 'unconfigured') {
+      toast('Configure VITE_FIREBASE_* em .env.local ou nas variáveis do GitHub Actions.', 'error');
+    } else if (state.firebase.user) {
+      navigate('settings');
+    } else {
+      toast('Entre com Google em Configurações para habilitar a sincronização.');
+    }
+  }
+  if (action === 'firebase-login') handleFirebaseLogin();
+  if (action === 'firebase-logout') handleFirebaseLogout();
+  if (action === 'firebase-sync') syncCurrentWorkspace();
+  if (action === 'firebase-delete') { state.confirmDeleteAccount = true; render(); }
+  if (action === 'firebase-delete-cancel') { state.confirmDeleteAccount = false; render(); }
+  if (action === 'firebase-delete-confirm') handleDeleteAccount();
+  if (action === 'backup-original') handleBackupOriginal(target.dataset.documentId);
   if (action === 'create-folder') toast('Pastas entram na próxima iteração da biblioteca.');
   if (action === 'clear-search') { state.search = ''; render(); }
 });
@@ -660,3 +871,4 @@ window.addEventListener('popstate', () => { state.view = getViewFromLocation(); 
 
 render();
 hydrateLocalState();
+initializeFirebase();

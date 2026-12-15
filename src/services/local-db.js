@@ -30,6 +30,41 @@ export async function listDocuments() {
   return localDb.documents.orderBy('createdAt').reverse().toArray();
 }
 
+export async function saveSyncedDocumentMetadata(document) {
+  const { previewUrl: _previewUrl, file: _file, ...metadata } = document;
+  const existing = await localDb.documents.get(document.id);
+  if (!existing) {
+    await localDb.documents.put({
+      ...metadata,
+      status: metadata.status || 'local',
+      syncedFromCloud: true,
+    });
+    return;
+  }
+  await localDb.documents.update(document.id, {
+    ...metadata,
+    syncedFromCloud: true,
+  });
+}
+
+export async function saveSyncedOcrResult(result) {
+  await localDb.ocrResults.put(result);
+  const document = await localDb.documents.get(result.documentId);
+  if (document) {
+    await localDb.documents.update(result.documentId, {
+      status: 'processed',
+      extractedText: result.text,
+      processingMetadata: {
+        confidence: result.confidence,
+        source: result.source,
+        edited: result.edited,
+        processedAt: result.createdAt,
+        editedAt: result.editedAt,
+      },
+    });
+  }
+}
+
 export async function getDocument(documentId) {
   return localDb.documents.get(documentId);
 }
