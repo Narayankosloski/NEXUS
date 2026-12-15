@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Redirecionando — NEXUS</title>
+    <script>
+      (function () {
+        var path = window.location.pathname + window.location.search + window.location.hash;
+        var base = window.location.pathname.startsWith('/NEXUS/') ? '/NEXUS/' : '/';
+        try {
+          window.sessionStorage.setItem('nexus:redirect', path);
+        } catch (e) {}
+        window.location.replace(base);
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>

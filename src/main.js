@@ -26,6 +26,19 @@ const navItems = [
   { id: 'expenses', label: 'Despesas', hint: 'Dados financeiros', icon: 'wallet' },
 ];
 
+const rawBase = import.meta.env.BASE_URL || '/';
+const BASE_PATH = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+
+try {
+  const redirectPath = window.sessionStorage.getItem('nexus:redirect');
+  if (redirectPath) {
+    window.sessionStorage.removeItem('nexus:redirect');
+    if (redirectPath.startsWith(BASE_PATH)) {
+      window.history.replaceState(null, '', redirectPath);
+    }
+  }
+} catch (_error) {}
+
 const routes = new Set([...navItems.map((item) => item.id), 'settings']);
 const state = {
   view: getViewFromLocation(),
@@ -45,8 +58,18 @@ const state = {
 let pendingSaveTimer = null;
 let pendingSaveDocumentId = null;
 
+function routeUrl(view) {
+  return view === 'workspace' ? BASE_PATH : `${BASE_PATH}${view}`;
+}
+
 function getViewFromLocation() {
-  const view = window.location.pathname.replace(/^\//, '') || 'workspace';
+  let path = window.location.pathname || '/';
+  if (BASE_PATH !== '/' && path.startsWith(BASE_PATH)) {
+    path = path.slice(BASE_PATH.length);
+  } else if (BASE_PATH !== '/' && path === BASE_PATH.slice(0, -1)) {
+    path = '';
+  }
+  const view = path.replace(/^\/+|\/+$/g, '') || 'workspace';
   return routes.has(view) ? view : 'workspace';
 }
 
@@ -55,8 +78,7 @@ function navigate(view) {
   state.view = view;
   state.confirmDeleteId = null;
   state.confirmClearWorkspace = false;
-  const target = view === 'workspace' ? '/' : `/${view}`;
-  window.history.pushState({ view }, '', target);
+  window.history.pushState({ view }, '', routeUrl(view));
   render();
 }
 
@@ -425,7 +447,7 @@ async function handleFiles(fileList) {
     }
     if (state.view !== 'scanner' && state.view !== 'converter') {
       state.view = 'library';
-      window.history.pushState({ view: 'library' }, '', '/library');
+      window.history.pushState({ view: 'library' }, '', routeUrl('library'));
     }
     toast(`${accepted.length} ${accepted.length === 1 ? 'documento importado' : 'documentos importados'} no IndexedDB local.`);
   }
