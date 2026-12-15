@@ -1,0 +1,11 @@
+{
+  "routes": [
+    { "path": "/", "title": "NEXUS Workspace" },
+    { "path": "/workspace", "title": "Workspace" },
+    { "path": "/library", "title": "Biblioteca" },
+    { "path": "/scanner", "title": "Scanner" },
+    { "path": "/converter", "title": "Conversor" },
+    { "path": "/expenses", "title": "Despesas" },
+    { "path": "/settings", "title": "Configurações" }
+  ]
+}
